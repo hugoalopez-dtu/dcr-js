@@ -6,6 +6,7 @@ import type {
     ProcessDescription,
     Relation,
 } from "dcr-engine/src/extraction";
+import type {ExtractionHoverTarget, ViewHighlight} from "../utilComponents/extractionHighlight";
 
 type Props = {
     processDescription: ProcessDescription;
@@ -16,12 +17,15 @@ type Props = {
         selectedExpressions: Set<number>
     ) => void;
     onProcessDescriptionChange: (doc: ProcessDescription) => void;
+    onHover?: (target: ExtractionHoverTarget | null) => void;
+    highlighted?: ViewHighlight | null;
 };
 
 type Span = {
     start: number;
     end: number;
     mention: Mention;
+    mentionIndex: number;
 };
 
 const Accordion = styled.div`
@@ -201,6 +205,13 @@ const PopoverButton = styled.button`
   }
 `;
 
+
+const RELATION_HIGHLIGHT_COLOR = "#00BFA5";
+
+function outlineStyle(on: boolean | undefined, color: string): React.CSSProperties {
+    return on ? {outline: `2px solid ${color}`, outlineOffset: 1, borderRadius: 4} : {};
+}
+
 function hashString(str: string): number {
     let hash = 0;
 
@@ -291,6 +302,8 @@ const ExtractionResultView: React.FC<Props> = ({
                                                    processDescription,
                                                    onRebuild,
                                                    onProcessDescriptionChange,
+                                                   onHover,
+                                                   highlighted,
                                                }) => {
     const {text, mentions, relations, entities, variables, expressions} =
         processDescription;
@@ -320,6 +333,7 @@ const ExtractionResultView: React.FC<Props> = ({
     } | null>(null);
     const textBodyRef = useRef<HTMLDivElement>(null);
     const popoverRef = useRef<HTMLDivElement>(null);
+
 
     const spans: Span[] = [];
 
@@ -402,6 +416,7 @@ const ExtractionResultView: React.FC<Props> = ({
         const newMention: Mention = {
             text: selectedText,
             type,
+            name: type,
             sentence: sentenceOfOffset(textSelection.start),
         };
         const nextEntityId =
@@ -421,7 +436,7 @@ const ExtractionResultView: React.FC<Props> = ({
         closeTextSelection();
     };
 
-    for (const mention of mentions) {
+    mentions.forEach((mention, mentionIndex) => {
         let start = text.indexOf(mention.text, 0);
 
         while (start !== -1) {
@@ -432,13 +447,13 @@ const ExtractionResultView: React.FC<Props> = ({
             );
 
             if (!overlaps) {
-                spans.push({start, end, mention});
+                spans.push({start, end, mention, mentionIndex});
                 break;
             }
 
             start = text.indexOf(mention.text, start + 1);
         }
-    }
+    });
 
     spans.sort((a, b) => a.start - b.start);
 
@@ -456,7 +471,7 @@ const ExtractionResultView: React.FC<Props> = ({
         }
 
         // Highlighted mention
-        const color = colorForType(span.mention.type);
+        const color = colorForType(span.mention.name);
         elements.push(
             <span
                 key={`mention-${index}`}
@@ -466,8 +481,11 @@ const ExtractionResultView: React.FC<Props> = ({
                     borderRadius: 4,
                     padding: "0 2px",
                     fontWeight: 600,
+                    ...outlineStyle(highlighted?.mentions.has(span.mentionIndex), color.text),
                 }}
-                title={span.mention.type}
+                title={span.mention.name}
+                onMouseEnter={() => onHover?.({kind: "mention", index: span.mentionIndex, color: color.text})}
+                onMouseLeave={() => onHover?.(null)}
             >
               {text.slice(span.start, span.end)}
             </span>
@@ -488,7 +506,7 @@ const ExtractionResultView: React.FC<Props> = ({
     const relationLabel = (relation: Relation): string => {
         const head = mentions[relation.headMentionIndex];
         const tail = mentions[relation.tailMentionIndex];
-        return `${relation.type}: ${head?.text ?? `#[${relation.headMentionIndex}]`} → ${tail?.text ?? `#[${relation.tailMentionIndex}]`}`;
+        return `${relation.name}: ${head?.text ?? `#[${relation.headMentionIndex}]`} → ${tail?.text ?? `#[${relation.tailMentionIndex}]`}`;
     };
 
     const toggleMention = (index: number) => {
@@ -746,10 +764,12 @@ const ExtractionResultView: React.FC<Props> = ({
         index: number,
         entityIndex?: number
     ) => {
-        const color = colorForType(mention.type);
+        const color = colorForType(mention.name);
         return (
             <ListItem
                 key={index}
+                onMouseEnter={() => onHover?.({kind: "mention", index, color: color.text})}
+                onMouseLeave={() => onHover?.(null)}
                 draggable
                 onDragStart={(e) => {
                     e.dataTransfer.effectAllowed = "move";
@@ -779,6 +799,7 @@ const ExtractionResultView: React.FC<Props> = ({
                     handleMentionDrop(e, entityIndex, insertBefore);
                 }}
                 style={{
+                    ...outlineStyle(highlighted?.mentions.has(index), color.text),
                     opacity: draggedMentionIndex === index ? 0.4 : 1,
                     cursor:
                         draggedMentionIndex === index ? "grabbing" : "grab",
@@ -814,21 +835,21 @@ const ExtractionResultView: React.FC<Props> = ({
         .map((mention: Mention, index: number) => ({mention, index}))
         .filter(({index}: {index: number}) => !coveredMentionIndices.has(index));
 
-    const typeGroups = new Map<string, {entity: Entity; entityIndex: number}[]>();
+    const entitiesByName = new Map<string, {entity: Entity; entityIndex: number}[]>();
     (entities as Entity[]).forEach((entity: Entity, entityIndex: number) => {
         const representative = (mentions as Mention[])[entity.representativeIndex];
         if (!representative) return;
-        const type = representative.type;
-        const list = typeGroups.get(type) ?? [];
+        const type = representative.name;
+        const list = entitiesByName.get(type) ?? [];
         list.push({entity, entityIndex});
-        typeGroups.set(type, list);
+        entitiesByName.set(type, list);
     });
-const sortedTypes = Array.from(typeGroups.keys()).sort((a, b) =>
+    const sortedNames = Array.from(entitiesByName.keys()).sort((a, b) =>
         a.localeCompare(b, undefined, {sensitivity: "base"})
     );
 
-    const typeCounts = new Map<string, {checked: number; total: number}>();
-    for (const [type, entries] of Array.from(typeGroups) as [string, {entity: Entity; entityIndex: number}[]][]) {
+    const nameCounts = new Map<string, {checked: number; total: number}>();
+    for (const [name, entries] of Array.from(entitiesByName) as [string, {entity: Entity; entityIndex: number}[]][]) {
         const counts = (entries as {entity: Entity; entityIndex: number}[]).reduce(
             (accumulator: {checked: number, total: number}, {entity}: {entity: Entity}) => ({
                 checked:
@@ -840,7 +861,7 @@ const sortedTypes = Array.from(typeGroups.keys()).sort((a, b) =>
             }),
             {checked: 0, total: 0}
         );
-        typeCounts.set(type, counts);
+        nameCounts.set(name, counts);
     }
 
     const draggedSourceEntityIndex =
@@ -918,8 +939,8 @@ const sortedTypes = Array.from(typeGroups.keys()).sort((a, b) =>
                         )}
                     </TextBody>
                 </Drawer>
-                {sortedTypes.map((type) => {
-                    const {checked, total} = typeCounts.get(type)!;
+                {sortedNames.map((type) => {
+                    const {checked, total} = nameCounts.get(type)!;
                     return (
                         <Drawer key={type} title={`${type} (${checked}/${total})`}>
                             <DropZone
@@ -936,12 +957,12 @@ const sortedTypes = Array.from(typeGroups.keys()).sort((a, b) =>
                                 }}
                                 onDrop={(e) => handleMentionDrop(e, null)}
                             >
-                                {typeGroups.get(type)!.map(({entity, entityIndex}) => {
+                                {entitiesByName.get(type)!.map(({entity, entityIndex}) => {
                                     const representative =
                                         mentions[entity.representativeIndex];
                                     if (!representative) return null;
 
-                                    const color = colorForType(representative.type);
+                                    const color = colorForType(representative.name);
                                     const checkedMentionCount =
                                         entity.mentionIndices.filter((index) =>
                                             selectedMentions.has(index)
@@ -969,8 +990,22 @@ const sortedTypes = Array.from(typeGroups.keys()).sort((a, b) =>
                                         >
                                             <EntityCardView
                                                 title={
-                                                    <span style={{color: color.text}}>
-                                                        {`${representative.text} (${checkedMentionCount}/${entity.mentionIndices.length})`}
+                                                    <span
+                                                        style={{
+                                                            color: color.text,
+                                                            ...outlineStyle(
+                                                                entity.mentionIndices.some((i) => highlighted?.mentions.has(i)),
+                                                                color.text
+                                                            ),
+                                                        }}
+                                                        onMouseEnter={() => onHover?.({
+                                                            kind: "mention",
+                                                            index: entity.representativeIndex,
+                                                            color: color.text,
+                                                        })}
+                                                        onMouseLeave={() => onHover?.(null)}
+                                                    >
+                                                        {`${entity.label || representative.text} (${checkedMentionCount}/${entity.mentionIndices.length})`}
                                                     </span>
                                                 }
                                                 bulkChecked={allMentionsSelected}
@@ -1062,8 +1097,19 @@ const sortedTypes = Array.from(typeGroups.keys()).sort((a, b) =>
                 )}
                 <Drawer title={`Relations (${selectedRelations.size}/${relations.length})`}>
                     <List>
-                        {relations.map((relation, index) => (
-                            <ListItem key={index}>
+                        {relations.map((relation, index) => {
+                            // "executes" rows are about a role: highlight it on the canvas in the actor's colour.
+                            const actor = relation.type.toLowerCase() === "executes"
+                                ? mentions[relation.headMentionIndex]
+                                : undefined;
+                            const color = actor ? colorForType(actor.name).text : undefined;
+                            return (
+                            <ListItem
+                                key={index}
+                                style={outlineStyle(highlighted?.relations.has(index), color ?? RELATION_HIGHLIGHT_COLOR)}
+                                onMouseEnter={() => onHover?.({kind: "relation", index, color})}
+                                onMouseLeave={() => onHover?.(null)}
+                            >
                                 <CheckboxLabel>
                                         <Checkbox
                                             type="checkbox"
@@ -1073,7 +1119,8 @@ const sortedTypes = Array.from(typeGroups.keys()).sort((a, b) =>
                                         <CheckboxText>{relationLabel(relation)}</CheckboxText>
                                     </CheckboxLabel>
                             </ListItem>
-                        ))}
+                            );
+                        })}
                     </List>
                 </Drawer>
                 <Drawer

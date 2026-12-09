@@ -104,6 +104,19 @@ const modelsByProvider: ProviderMap = {
     ],
 };
 
+// Keys baked in at build time (CI secrets), one per provider. Empty when not set.
+const defaultKeys: Record<string, string> = {
+    OpenAI: import.meta.env.VITE_OPENAI_KEY ?? "",
+    Anthropic: import.meta.env.VITE_ANTHROPIC_KEY ?? "",
+    Google: import.meta.env.VITE_GOOGLE_KEY ?? "",
+};
+
+const providerOf = (modelId: string) =>
+    Object.keys(modelsByProvider).find((p) => modelsByProvider[p].some((m) => m.id === modelId));
+
+// True when the key field holds nothing the user typed themselves.
+const isDefaultKey = (key: string) => key === "" || Object.values(defaultKeys).includes(key);
+
 export interface Props {
     config: ExtractionConfig;
     busy: boolean;
@@ -167,6 +180,23 @@ const FieldLabelRow = styled.div`
     position: relative;
 `;
 
+/** Label + checkbox on one line; the fixed label width keeps the checkboxes of all rows aligned. */
+const CheckboxRow = styled.label`
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+
+    & > span {
+        flex: 0 0 14rem;
+        font-weight: 600;
+    }
+
+    & > input {
+        width: auto;
+        margin: 0;
+    }
+`;
+
 const FieldLabel = styled.span`
     display: block;
     font-weight: 600;
@@ -190,6 +220,13 @@ const Input = styled.input`
     border: 1px solid gainsboro;
     border-radius: 6px;
     font-size: 14px;
+`;
+
+const Note = styled.div`
+    font-size: 0.85em;
+    padding: 6px 8px;
+    border-left: 3px solid #4a90e2;
+    background: rgba(74, 144, 226, 0.1);
 `;
 
 const Select = styled.select`
@@ -268,25 +305,6 @@ const ModelExtractionDialogue = (props: Props) => {
     const [descriptionsOpen, setDescriptionsOpen] = useState(false);
     const [showExamples, setShowExamples] = useState(false);
 
-    const fields = [
-        {
-            id: "mentionDescription",
-            caption: "Entities",
-        },
-        {
-            id: "entityDescription",
-            caption: "Entity Resolution",
-        },
-        {
-            id: "relationDescription",
-            caption: "Relations",
-        },
-        {
-            id: "dataDescription",
-            caption: "Data and Time",
-        },
-    ] as const;
-
     const renderSubmit = () => {
         if (props.busy) {
             return (
@@ -328,6 +346,11 @@ const ModelExtractionDialogue = (props: Props) => {
                                     })
                                 }
                             />
+                            {Object.values(defaultKeys).some(Boolean) && (
+                                <Note>
+                                    For the purposes of ICPM 2027 Demo Track review, an API key is provided and fills in automatically when you select a model.
+                                </Note>
+                            )}
                         </Field>
 
                         <Field>
@@ -335,12 +358,18 @@ const ModelExtractionDialogue = (props: Props) => {
                             <Select
                                 name="model"
                                 value={props.config.modelName}
-                                onChange={(e) =>
+                                onChange={(e) => {
+                                    const modelName = e.target.value;
+                                    const provider = providerOf(modelName);
                                     props.onChange({
                                         ...props.config,
-                                        modelName: e.target.value,
-                                    })
-                                }
+                                        modelName,
+                                        // Follow the provider's built-in key, unless the user typed their own.
+                                        apiKey: provider && isDefaultKey(props.config.apiKey)
+                                            ? defaultKeys[provider]
+                                            : props.config.apiKey,
+                                    });
+                                }}
                             >
                                 <option value={""}>Select Model</option>
                                 {Object.keys(modelsByProvider).map((provider) => (
@@ -353,6 +382,38 @@ const ModelExtractionDialogue = (props: Props) => {
                                     </optgroup>
                                 ))}
                             </Select>
+                        </Field>
+
+                        <Field>
+                            <CheckboxRow>
+                                <span>Relabel Activities</span>
+                                <input
+                                    type="checkbox"
+                                    checked={props.config.relabel}
+                                    onChange={(e) =>
+                                        props.onChange({
+                                            ...props.config,
+                                            relabel: e.target.checked,
+                                        })
+                                    }
+                                />
+                            </CheckboxRow>
+                        </Field>
+
+                        <Field>
+                            <CheckboxRow>
+                                <span>Include Data &amp; Expressions</span>
+                                <input
+                                    type="checkbox"
+                                    checked={props.config.includeData}
+                                    onChange={(e) =>
+                                        props.onChange({
+                                            ...props.config,
+                                            includeData: e.target.checked,
+                                        })
+                                    }
+                                />
+                            </CheckboxRow>
                         </Field>
 
                         <Field>
@@ -410,20 +471,128 @@ const ModelExtractionDialogue = (props: Props) => {
                     </DrawerHeader>
                     {descriptionsOpen && (
                         <DrawerBody>
-                            {fields.map((field) => (
-                                <Field key={field.id}>
-                                    <FieldLabel>{field.caption}</FieldLabel>
-                                    <TextArea
-                                        value={props.config[field.id]}
-                                        onChange={(e) =>
-                                            props.onChange({
-                                                ...props.config,
-                                                [field.id]: e.target.value,
-                                            })
-                                        }
-                                    />
-                                </Field>
-                            ))}
+                            <Field>
+                                <FieldLabel>Mention Types</FieldLabel>
+                                {props.config.mentionDescriptions.map((d, i) => (
+                                    <div key={i} style={{ display: 'flex', gap: '6px', marginBottom: '8px', alignItems: 'center' }}>
+                                        <span style={{ width: '80px', fontSize: '12px', color: '#666', fontWeight: 500 }}>
+                                            {d.type}
+                                        </span>
+                                        <Input
+                                            style={{ width: '140px' }}
+                                            value={d.name}
+                                            placeholder="Name"
+                                            onChange={(e) => {
+                                                const next = [...props.config.mentionDescriptions];
+                                                next[i] = { ...next[i], name: e.target.value };
+                                                props.onChange({ ...props.config, mentionDescriptions: next });
+                                            }}
+                                        />
+                                        <Select
+                                            style={{ width: '60px' }}
+                                            value={String(d.order ?? 1)}
+                                            onChange={(e) => {
+                                                const next = [...props.config.mentionDescriptions];
+                                                next[i] = { ...next[i], order: Number(e.target.value) };
+                                                props.onChange({ ...props.config, mentionDescriptions: next });
+                                            }}
+                                        >
+                                            {Array.from({ length: 10 }, (_, k) => k + 1).map((n) => (
+                                                <option key={n} value={String(n)}>{n}</option>
+                                            ))}
+                                        </Select>
+                                        <TextArea
+                                            style={{ width: 'calc(100% - 290px)', minHeight: '60px' }}
+                                            value={d.description}
+                                            placeholder="Description"
+                                            onChange={(e) => {
+                                                const next = [...props.config.mentionDescriptions];
+                                                next[i] = { ...next[i], description: e.target.value };
+                                                props.onChange({ ...props.config, mentionDescriptions: next });
+                                            }}
+                                        />
+                                    </div>
+                                ))}
+                            </Field>
+                            <Field>
+                                <FieldLabel>Entity Resolution</FieldLabel>
+                                <TextArea
+                                    value={props.config.entityDescription}
+                                    onChange={(e) =>
+                                        props.onChange({
+                                            ...props.config,
+                                            entityDescription: e.target.value,
+                                        })
+                                    }
+                                />
+                            </Field>
+                            <Field>
+                                <FieldLabel>Relabelling</FieldLabel>
+                                <TextArea
+                                    value={props.config.relabelDescription}
+                                    onChange={(e) =>
+                                        props.onChange({
+                                            ...props.config,
+                                            relabelDescription: e.target.value,
+                                        })
+                                    }
+                                />
+                            </Field>
+                            <Field>
+                                <FieldLabel>Relation Types</FieldLabel>
+                                {props.config.relationDescriptions.map((d, i) => (
+                                    <div key={i} style={{ display: 'flex', gap: '6px', marginBottom: '8px', alignItems: 'center' }}>
+                                        <span style={{ width: '80px', fontSize: '12px', color: '#666', fontWeight: 500 }}>
+                                            {d.type}
+                                        </span>
+                                        <Input
+                                            style={{ width: '140px' }}
+                                            value={d.name}
+                                            placeholder="Name"
+                                            onChange={(e) => {
+                                                const next = [...props.config.relationDescriptions];
+                                                next[i] = { ...next[i], name: e.target.value };
+                                                props.onChange({ ...props.config, relationDescriptions: next });
+                                            }}
+                                        />
+                                        <Select
+                                            style={{ width: '60px' }}
+                                            value={String(d.order ?? 1)}
+                                            onChange={(e) => {
+                                                const next = [...props.config.relationDescriptions];
+                                                next[i] = { ...next[i], order: Number(e.target.value) };
+                                                props.onChange({ ...props.config, relationDescriptions: next });
+                                            }}
+                                        >
+                                            {Array.from({ length: 10 }, (_, k) => k + 1).map((n) => (
+                                                <option key={n} value={String(n)}>{n}</option>
+                                            ))}
+                                        </Select>
+                                        <TextArea
+                                            style={{ width: 'calc(100% - 290px)', minHeight: '60px' }}
+                                            value={d.description}
+                                            placeholder="Description"
+                                            onChange={(e) => {
+                                                const next = [...props.config.relationDescriptions];
+                                                next[i] = { ...next[i], description: e.target.value };
+                                                props.onChange({ ...props.config, relationDescriptions: next });
+                                            }}
+                                        />
+                                    </div>
+                                ))}
+                            </Field>
+                            <Field>
+                                <FieldLabel>Data and Time</FieldLabel>
+                                <TextArea
+                                    value={props.config.dataDescription}
+                                    onChange={(e) =>
+                                        props.onChange({
+                                            ...props.config,
+                                            dataDescription: e.target.value,
+                                        })
+                                    }
+                                />
+                            </Field>
                         </DrawerBody>
                     )}
                 </Accordion>

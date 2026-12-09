@@ -25,6 +25,7 @@ export function filterProcessDescription(
         relationIndexMap.set(i, relations.length);
         relations.push({
             type: r.type,
+            name: r.name,
             headMentionIndex: head,
             tailMentionIndex: tail,
         });
@@ -59,6 +60,7 @@ export function filterProcessDescription(
             representativeIndex:
                 mentionIndexMap.get(entity.representativeIndex) ?? mentionIndices[0],
             mentionIndices,
+            ...(entity.label ? {label: entity.label} : {}),
         });
     });
 

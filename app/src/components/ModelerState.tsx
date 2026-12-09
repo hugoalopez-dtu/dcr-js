@@ -1,7 +1,7 @@
 import DCRModeler from "modeler";
 
 import emptyBoardXML from "../resources/emptyBoard";
-import {useEffect, useEffectEvent, useState} from "react";
+import {useEffect, useEffectEvent, useRef, useState} from "react";
 
 import {saveAs} from "file-saver";
 import {StateEnum, type StateProps} from "../App";
@@ -26,7 +26,9 @@ import {useHotkeys} from "react-hotkeys-hook";
 import FullScreenIcon from "../utilComponents/FullScreenIcon";
 import StyledFileUpload from "../utilComponents/StyledFileUpload";
 import Loading from "../utilComponents/Loading";
-import {type DCRGraph, extractGraph, layoutGraph, moddleToDCR, nestDCR, buildGraph, filterProcessDescription, type Nestings, type ProcessDescription,} from "dcr-engine";
+import {type DCRGraph, extractGraph, layoutGraph, moddleToDCR, nestDCR, buildGraph, filterProcessDescription, diffGraphs, type Nestings, type ProcessDescription, type RoleDataDCR,} from "dcr-engine";
+import {applyGraphEdits, eventIdsFromCanvas, type EventIdMap} from "../utilComponents/applyGraphEdits";
+import {activityIdsFor, elementsForHover, entriesForElement, hoveredPart, setHighlight, type ActivityIdMap, type ExtractionHoverTarget, type Highlight, type ViewHighlight} from "../utilComponents/extractionHighlight";
 import GraphNameInput from "../utilComponents/GraphNameInput";
 import styled from "styled-components";
 import {ColoredRelationsSetting, MarkerNotationSetting,} from "./GlobalModalMenuElements";
@@ -37,6 +39,14 @@ import {useSMVExport} from '../utilComponents/useSMVExport';
 import {BsFiletypeDoc, BsStars} from "react-icons/bs";
 import ModelExtractionDialogue from "./ModelExtractionDialogue.tsx";
 import type {ExtractionConfig, ExtractionResult} from "dcr-engine/src/extraction";
+import {
+    defaultMentionDescriptions,
+    defaultRelationDescriptions,
+    defaultEntityDescription,
+    defaultDataDescription,
+    defaultRelabelDescription,
+    initGraphName,
+} from "dcr-engine/src/extraction/definitions";
 import ExtractionResultView from "./ExtractionResultView.tsx";
 import Popup from "../utilComponents/Popup";
 
@@ -91,21 +101,6 @@ const BpmnSupportList = styled.ul`
   padding-left: 1.5rem;
 `;
 
-const defaultRelationsDescription = `**executes**: Focus on actors. Extract a relation of type "executes", if the text describes that this actor (head) is responsible for the event (tail).
-**condition**: Focus on events. Extract a relation of type "condition", if one event (head) must be exectued before another (tail) event can be executed (first event is the "condition" for the second event).
-**response**: Focus on events. Extract a relation of type "response", if executing one event (head) neccessitates the execution of another (tail) event ("responding" to the first event).
-**includes**: Focus on events. Extract a relation of type "includes", if executing one event (head) enables the execution of another (tail) event again, even if it was execluded before.
-**excludes**: Focus on events. Extract a relation of type "excludes", if executing one event (head) makes executing another (tail) event impossible, i.e., prevents its execution. Excludes relations can be reflexive, e.g., if one event can only be executed once.`;
-
-const defaultMentionsDescription = `**Event**: These are events, preconditions or outcomes relevant to law and regulation. Events can be immaterial, e.g., providing support, help or compensation. Beyond that events can also be inputs, that is data that is relevant to the law (e.g. numbers, strings).
-**Actor**: Nouns and pronouns, that describe a person, system, or company that is responsible for executing an event in the process.`;
-
-const defaultEntitiesDescription = `**Entity**: A real-world object that can be referred to by multiple mentions, e.g., a person, company, or event. Mentions contained in the same entity must refer to the same real-world object.`;
-
-const defaultDataDescription = `**Variable**: Data that is relevant to the process, e.g., by changing rules or outcomes. Examples are the age of process participants, distances, weights, number of units, etc. Time does not need to be extracted separately and will always be a variable available by default.
-**Expression**: Rules that change behaviour and constraints, e.g., if a response is only valid if some variable is below a certain threshold. Such expressions are called Guards. If the expression uses the time variable, they are called Deadlines (for responses) and Timeouts (for conditions). Expressions always shall be extracted in the FEEL notation, deadlines and timeouts use the time period format, e.g., PT2h for a period of 2 hours.`;
-
-const initGraphName = "Process DoCtoR Graph";
 
 const ModelerState = ({
                           setState,
@@ -125,13 +120,22 @@ const ModelerState = ({
     const [extractionStep, setExtractionStep] = useState<string | null>(null);
     const [extractConfig, setExtractConfig] = useState<ExtractionConfig>({
         modelName: "", apiKey: "", text: "",
-        relationDescription: defaultRelationsDescription,
-        mentionDescription: defaultMentionsDescription,
-        entityDescription: defaultEntitiesDescription,
-        dataDescription: defaultDataDescription
+        mentionDescriptions: defaultMentionDescriptions,
+        relationDescriptions: defaultRelationDescriptions,
+        entityDescription: defaultEntityDescription,
+        dataDescription: defaultDataDescription,
+        includeData: false,
+        relabelDescription: defaultRelabelDescription,
+        relabel: true,
     });
     const [extractionResult, setExtractionResult] = useState<ExtractionResult | undefined>();
     const [extractionRun, setExtractionRun] = useState(0);
+    // The graph the canvas was last built from by extraction (Rebuild applies only the difference to it),
+    // and which canvas event each of its events is (so renamed events are still found).
+    // activityIds: which canvas event each activity (entity id) became, used to find it on hover.
+    const [built, setBuilt] = useState<{graph: RoleDataDCR; eventIds: EventIdMap; activityIds: ActivityIdMap} | undefined>();
+    // Canvas elements currently highlighted because their text is hovered in the extraction view.
+    const hoverHighlight = useRef<Highlight[]>([]);
 
     const [menuOpen, setMenuOpen] = useState(false);
     const [textOpen, setTextOpen] = useState(false);
@@ -211,6 +215,7 @@ const ModelerState = ({
                 .then(() => {
                     setGraphName(importName ? importName : initGraphName);
                     setExtractionResult(undefined);
+                    setBuilt(undefined);
                     setTextOpen(false);
                     warnIfInvalidGuards();
                 })
@@ -599,6 +604,8 @@ const ModelerState = ({
                         setExtractionRun((n) => n + 1);
                         const xml = await layoutGraph(res.graph);
                         await modeler.importXML(xml);
+                        const eventIds = eventIdsFromCanvas(modeler.get("dcrGraphEditing"));
+                        setBuilt({graph: res.graph, eventIds, activityIds: activityIdsFor(res.doc, eventIds)});
                         setGraphName("Extracted Model");    
                     } catch (e) {
                         console.error(e);
@@ -640,13 +647,92 @@ const ModelerState = ({
         );
         try {
             const graph = buildGraph(filteredDoc);
-            const xml = await layoutGraph(graph);
-            await modeler.importXML(xml);
+            const api = modeler.get("dcrGraphEditing");
+            if (!built || api.listEvents().length === 0) {
+                // Nothing to update in place: draw from scratch.
+                const xml = await layoutGraph(graph);
+                await modeler.importXML(xml);
+                const eventIds = eventIdsFromCanvas(api);
+                setBuilt({graph, eventIds, activityIds: activityIdsFor(filteredDoc, eventIds)});
+            } else {
+                // Apply only what changed since the last build, keeping layout and manual edits.
+                const {applied, skipped, eventIds} = applyGraphEdits(api, diffGraphs(built.graph, graph), built.eventIds);
+                setBuilt({graph, eventIds, activityIds: activityIdsFor(filteredDoc, eventIds)});
+                if (skipped.length > 0) {
+                    console.warn("Rebuild: skipped edits", skipped);
+                    toast.warning(`Model updated (${applied} changes); ${skipped.length} skipped, see console.`);
+                }
+            }
         } catch (e) {
             console.log(e);
             alert(`Unable to rebuild model: ${e instanceof Error ? e.message : e}`);
         }
     };
+
+    // Highlight the canvas element(s) of the hovered mention or relation (null: clear).
+    const handleExtractionHover = (target: ExtractionHoverTarget | null) => {
+        if (!modeler) return;
+        let next: Highlight[] = [];
+        if (target && extractionResult && built) {
+            try {
+                next = elementsForHover(target, extractionResult.doc, modeler.get("dcrGraphEditing"), built.eventIds, built.activityIds);
+            } catch (e) {
+                console.warn("Extraction hover:", e);
+            }
+        }
+        hoverHighlight.current = setHighlight(modeler, hoverHighlight.current, next);
+    };
+
+    // Don't leave a highlight behind when the extraction panel closes.
+    useEffect(() => {
+        if (!textOpen && modeler) {
+            hoverHighlight.current = setHighlight(modeler, hoverHighlight.current, []);
+        }
+    }, [textOpen, modeler]);
+
+    // The other direction: hovering on the canvas highlights entries in the extraction view.
+    const [viewHighlight, setViewHighlight] = useState<ViewHighlight | null>(null);
+    useEffect(() => {
+        setViewHighlight(null);
+        if (!modeler || !textOpen || !extractionResult || !built) return;
+        const eventBus = modeler.get("eventBus");
+        let currentKey = "";
+        const update = (part: Highlight | undefined) => {
+            const key = part ? `${part.id}:${part.part}` : "";
+            if (key === currentKey) return;
+            currentKey = key;
+            if (!part) return setViewHighlight(null);
+            try {
+                setViewHighlight(entriesForElement(part, extractionResult.doc, modeler.get("dcrGraphEditing"), built.eventIds, built.activityIds));
+            } catch (e) {
+                console.warn("Canvas hover:", e);
+                setViewHighlight(null);
+            }
+        };
+        // diagram-js tells which element the mouse entered/left; the role/label
+        // part is re-checked on every native mouse move over the canvas.
+        let hovered: any = null;
+        const onHover = (e: any) => {
+            hovered = e.element;
+            update(hoveredPart(modeler, hovered, e.originalEvent));
+        };
+        const onOut = () => {
+            hovered = null;
+            update(undefined);
+        };
+        const onMouseMove = (e: MouseEvent) => {
+            if (hovered) update(hoveredPart(modeler, hovered, e));
+        };
+        const container: HTMLElement = modeler.get("canvas").getContainer();
+        eventBus.on("element.hover", onHover);
+        eventBus.on("element.out", onOut);
+        container.addEventListener("mousemove", onMouseMove);
+        return () => {
+            eventBus.off("element.hover", onHover);
+            eventBus.off("element.out", onOut);
+            container.removeEventListener("mousemove", onMouseMove);
+        };
+    }, [modeler, textOpen, extractionResult, built]);
 
     const renderExtractionResult = () => {
         if(!extractionResult) return null;
@@ -663,6 +749,8 @@ const ModelerState = ({
                 key={extractionRun}
                 processDescription={extractionResult.doc}
                 onRebuild={rebuildModel}
+                onHover={handleExtractionHover}
+                highlighted={viewHighlight}
                 onProcessDescriptionChange={handleProcessDescriptionChange}
             />
         </div>;
