@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BiCheck, BiErrorCircle, BiQuestionMark, BiReset, BiX } from "react-icons/bi";
 import styled from "styled-components";
 import type { RoleTrace } from "dcr-engine/src/types";
@@ -18,8 +18,27 @@ const TraceWindow = styled.div<{ $hugLeft: boolean }>`
   font-size: 20px;
   background-color: gainsboro;
   box-sizing: border-box;
-  overflow: scroll;
+  overflow-x: hidden;
+  overflow-y: auto;
   z-index: 4;
+`;
+
+const ResizeHandle = styled.div`
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 6px;
+  height: 100%;
+  cursor: ew-resize;
+  z-index: 5;
+  &:hover {
+    background-color: rgba(0, 0, 0, 0.15);
+  }
+`;
+
+const ActivityName = styled.div`
+  white-space: normal;
+  overflow-wrap: anywhere;
 `;
 
 const ResultsHeader = styled.h1`
@@ -30,6 +49,9 @@ const ResultsHeader = styled.h1`
   font-weight: normal;
   padding: 0.5rem 1rem 0.5rem 1rem;
   margin: 0;
+  & > svg {
+    flex-shrink: 0;
+  }
 `;
 
 const CloseTrace = styled(BiX)`
@@ -62,7 +84,9 @@ const ResetTrace = styled(BiReset)`
 
 const TraceNameInput = styled.input`
   font-size: 20px;
-  width: fit-content;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 0;
   background: transparent;
   appearance: none;
   border: none;
@@ -185,6 +209,10 @@ interface TraceViewProps {
   showDataFields?: boolean;
 }
 
+const DEFAULT_WIDTH = 400;
+const MIN_WIDTH = 220;
+const WIDTH_STORAGE_KEY = "traceViewWidth";
+
 const TraceView = ({
   selectedTrace,
   setSelectedTraceId,
@@ -200,9 +228,46 @@ const TraceView = ({
   const [traceName, setTraceName] = useState(
     selectedTrace.traceName || selectedTrace.traceId,
   );
+  const [width, setWidth] = useState<number>(() => {
+    const stored = Number(localStorage.getItem(WIDTH_STORAGE_KEY));
+    return Number.isFinite(stored) && stored >= MIN_WIDTH ? stored : DEFAULT_WIDTH;
+  });
+  const windowRef = useRef<HTMLDivElement>(null);
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => () => cleanupRef.current?.(), []);
+
+  const startResize = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    const left = windowRef.current?.getBoundingClientRect().left ?? 0;
+    let latest = width;
+    const onMove = (ev: MouseEvent) => {
+      const max = window.innerWidth - left - 50;
+      latest = Math.max(MIN_WIDTH, Math.min(max, ev.clientX - left));
+      setWidth(latest);
+    };
+    const onUp = () => {
+      cleanup();
+      localStorage.setItem(WIDTH_STORAGE_KEY, String(Math.round(latest)));
+    };
+    const cleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      cleanupRef.current = null;
+    };
+    document.body.style.cursor = "ew-resize";
+    document.body.style.userSelect = "none";
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    cleanupRef.current = cleanup;
+  }, [width]);
+
 
   return (
-    <TraceWindow $hugLeft={!!hugLeft}>
+    <TraceWindow $hugLeft={!!hugLeft} ref={windowRef} style={{ width }}>
+      <ResizeHandle onMouseDown={startResize} title="Drag to resize" />
       <ResultsHeader>
         {onEditTrace ? (
           <TraceNameInput
@@ -230,7 +295,7 @@ const TraceView = ({
           }}
         />
       </ResultsHeader>
-      <ul>
+      <ul style={{ paddingLeft: 0, listStyle: "none" }}>
         {(() => {
           const clockAdvancements = selectedTrace.clockAdvancements ?? [];
           const advancementsAt = (afterEventCount: number) =>
@@ -251,26 +316,29 @@ const TraceView = ({
               : (stv !== undefined && stv > 0) ? "yellow"
               : "green";
             const compliance = selectedTrace.executionCompliance?.[idx];
+            const fullName = event.role !== "" ? event.role + ": " + event.activity : event.activity;
             items.push(
               <Activity key={event.activity + event.role + idx} $color={color}>
-                <div>
-                  {event.role !== ""
-                    ? event.role + ": " + event.activity
-                    : event.activity}
+                <ActivityName>
+                  {fullName}
                   {compliance?.allowed === false && (
                     <NotAllowedIcon title="Executed while not allowed by the model" />
                   )}
+                </ActivityName>
+                {(compliance?.deadline || compliance?.delay) && (
+                <div>
                   {compliance?.deadline && (
-                    <span style={{ fontSize: "0.75em", marginLeft: "0.5em", color: compliance.deadline.met ? "#27ae60" : "#c0392b" }}>
+                    <span style={{ fontSize: "0.75em", marginRight: "0.5em", color: compliance.deadline.met ? "#27ae60" : "#c0392b" }}>
                       Deadline: {compliance.deadline.time.toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
                     </span>
                   )}
                   {compliance?.delay && (
-                    <span style={{ fontSize: "0.75em", marginLeft: "0.5em", color: compliance.delay.met ? "#27ae60" : "#c0392b" }}>
+                    <span style={{ fontSize: "0.75em", marginRight: "0.5em", color: compliance.delay.met ? "#27ae60" : "#c0392b" }}>
                       Delay: {compliance.delay.time.toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
                     </span>
                   )}
                 </div>
+                )}
                 {showDataFields && (event.timestamp || (event.varName !== undefined && event.value !== undefined)) && (
                   <div>
                     {event.timestamp && (

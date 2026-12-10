@@ -641,46 +641,53 @@ const updateViolations = (arg, modeling, elementReg) => {
     return valueToColor(0);
   }
 
-  for (const { element } of Object.values(elementReg._elements)) {
-    if (element.type === "dcr:Relation") {
-      const busObject = element.businessObject;
-      const type = busObject.type;
-      switch (type) {
-        case "condition": {
-          const source = busObject.targetRef.id;
-          const target = busObject.sourceRef.id;
-          modeling.updateProperties(element, { violationColour: relationColor(violations?.conditionsFor[source]?.[target] ?? 0, timeViolations?.conditionsFor[source]?.[target] ?? 0), inactive: activations ? (activations.conditionsFor[source]?.[target] ?? 0) === 0 : null });
-          break;
-        }
-        case "milestone": {
-          const source = busObject.targetRef.id;
-          const target = busObject.sourceRef.id;
-          modeling.updateProperties(element, { violationColour: relationColor(violations?.milestonesFor[source]?.[target] ?? 0, timeViolations?.milestonesFor[source]?.[target] ?? 0), inactive: activations ? (activations.milestonesFor[source]?.[target] ?? 0) === 0 : null });
-          break;
-        }
-        case "response": {
-          const source = busObject.sourceRef.id;
-          const target = busObject.targetRef.id;
-          modeling.updateProperties(element, { violationColour: relationColor(violations?.responseTo[source]?.[target] ?? 0, timeViolations?.responseTo[source]?.[target] ?? 0), inactive: activations ? (activations.responseTo[source]?.[target] ?? 0) === 0 : null });
-          break;
-        }
-        case "exclude": {
-          const source = busObject.sourceRef.id;
-          const target = busObject.targetRef.id;
-          modeling.updateProperties(element, { violationColour: relationColor(violations?.excludesTo[source]?.[target] ?? 0, timeViolations?.excludesTo[source]?.[target] ?? 0), inactive: activations ? (activations.excludesTo[source]?.[target] ?? 0) === 0 : null });
-          break;
-        }
-        case "include": {
-          const source = busObject.sourceRef.id;
-          const target = busObject.targetRef.id;
-          modeling.updateProperties(element, { violationColour: relationColor(0, 0), inactive: activations ? (activations.includesTo[source]?.[target] ?? 0) === 0 : null });
-          break;
-        }
-        default: {
-          throw new Error("Holup...");
-        }
-      }
+  // A relation attached to a Nesting box is expanded by the engine into one relation per
+  // nested element, so the counts are keyed by those element ids. Resolve an endpoint to
+  // the ids the engine used, then sum the counts over all resulting pairs.
+  function expandEndpoint(id) {
+    const shape = elementReg.get(id);
+    if (!shape || shape.type !== "dcr:Nesting") return [id];
+    return (shape.children || [])
+      .filter(c => c.type === "dcr:Event" || c.type === "dcr:SubProcess" || c.type === "dcr:Nesting")
+      .flatMap(c => expandEndpoint(c.businessObject.id));
+  }
+
+  // map is keyed map[outerKey][innerKey]; outer/inner are endpoint ids before expansion.
+  function sumOver(map, outer, inner) {
+    if (!map) return 0;
+    let total = 0;
+    for (const o of expandEndpoint(outer)) {
+      const row = map[o];
+      if (!row) continue;
+      for (const i of expandEndpoint(inner)) total += row[i] ?? 0;
     }
+    return total;
+  }
+
+  const keyOf = {
+    condition: "conditionsFor",
+    milestone: "milestonesFor",
+    response: "responseTo",
+    exclude: "excludesTo",
+    include: "includesTo",
+  };
+
+  for (const { element } of Object.values(elementReg._elements)) {
+    if (element.type !== "dcr:Relation") continue;
+    const busObject = element.businessObject;
+    const type = busObject.type;
+    const key = keyOf[type];
+    if (!key) throw new Error("Holup...");
+    // condition/milestone maps are keyed by target first, the others by source first
+    const reversed = type === "condition" || type === "milestone";
+    const outer = reversed ? busObject.targetRef.id : busObject.sourceRef.id;
+    const inner = reversed ? busObject.sourceRef.id : busObject.targetRef.id;
+    const structural = type === "include" ? 0 : sumOver(violations?.[key], outer, inner);
+    const temporal = type === "include" ? 0 : sumOver(timeViolations?.[key], outer, inner);
+    modeling.updateProperties(element, {
+      violationColour: relationColor(structural, temporal),
+      inactive: activations ? sumOver(activations[key], outer, inner) === 0 : null,
+    });
   }
 }
 
