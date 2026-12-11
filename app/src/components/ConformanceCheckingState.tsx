@@ -319,7 +319,7 @@ const ConformanceCheckingState = ({
 
   // Heatmap is allowed with nestings: only arrows between events are coloured;
   // arrows attached to a Nesting box keep their default colour.
-  const heatmapIsAllowed = true;
+  const heatmapIsAllowed = !hasNesting;
   const alignmentIsAllowed = !(hasRole || hasSubProcess);
 
   const hasData = useMemo(() => {
@@ -418,7 +418,7 @@ const ConformanceCheckingState = ({
 
           if (individualTraces) {
             const subResults = individualTraces.map((it) => {
-              const { isPositive, violations, classification } = evaluateTraceClassification(graph, it.trace, false);
+              const { isPositive, violations, classification } = evaluateTraceClassification(graph, it.trace, hasNesting);
               return {
                 traceId: it.traceId,
                 traceName: subTraceNames.get(it.traceId),
@@ -430,7 +430,7 @@ const ConformanceCheckingState = ({
             });
 
             const isPositive = subResults.every((st) => st.isPositive);
-            const aggregated: ViolationResults | undefined = true
+            const aggregated: ViolationResults | undefined = !hasNesting
               ? subResults.reduce<ViolationResults>(
                   (acc, st) => {
                     if (!st.violations) return acc;
@@ -461,7 +461,7 @@ const ConformanceCheckingState = ({
             return { variantId, traceName, count, frequency, trace, isPositive, violations: aggregated, classification: classifyTrace(isPositive, aggregated), subResults };
           }
 
-          const { isPositive, violations, classification } = evaluateTraceClassification(graph, trace, false);
+          const { isPositive, violations, classification } = evaluateTraceClassification(graph, trace, hasNesting);
           return { variantId, traceName, count, frequency, trace, isPositive, violations, classification, subResults: undefined };
         });
 
@@ -484,7 +484,7 @@ const ConformanceCheckingState = ({
           })),
         );
 
-        {
+        if (!hasNesting) {
           setViolationLogResults(
             variantResults.map((r) => ({
               traceId: r.variantId,
